@@ -1,0 +1,154 @@
+namespace setup_blood
+
+@derive(std.Json)
+struct ReleaseRow {
+    tag_name: str
+    draft: bool
+}
+
+fn tag_version(tag: str) -> Option<Version> {
+    let trimmed = tag.trim()
+    let body = if trimmed.starts_with("v") { trimmed[1..trimmed.len()].clone() } else { trimmed.clone() }
+    let parsed = try parse_version(body)
+    if parsed is .Ok(v) {
+        .Some(v)
+    } else {
+        .None
+    }
+}
+
+fn sort_versions_desc(mut versions: Vec<Version>) {
+    loop (i: u64 = 0) {
+        if i >= versions.len() {
+            break
+        }
+        let best = i
+        loop (j: u64 = i + 1) {
+            if j >= versions.len() {
+                break
+            }
+            if version_less(versions[best], versions[j]) {
+                best = j
+            }
+            continue(j + 1)
+        }
+        if best != i {
+            let tmp = versions[i]
+            versions[i] = versions[best]
+            versions[best] = tmp
+        }
+        continue(i + 1)
+    }
+}
+
+/// Parse a GitHub releases JSON array and keep numbered, non-draft tags.
+pub fn versions_from_releases_json(text: str) -> Vec<str> fails { Error } {
+    let rows = std.json.decode<Vec<ReleaseRow>>(text) catch {
+        std.json.Bad { .. } => fail fail_msg("releases JSON is invalid")
+    }
+    let versions = Vec.new<Version>()
+    for row in rows {
+        if row.draft {
+            continue
+        }
+        let parsed = tag_version(row.tag_name)
+        if parsed is .Some(v) {
+            let exists = for current in versions {
+                if version_eq(current, v) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !exists {
+                versions.push(v)
+            }
+        }
+    }
+    sort_versions_desc(mut versions)
+    let out = Vec.new<str>()
+    for v in versions {
+        out.push(version_text(v))
+    }
+    out
+}
+
+pub fn latest_plus_previous(versions: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    if versions.len() == 0 {
+        return out
+    }
+    out.push(versions[0].clone())
+    if versions.len() > 1 {
+        out.push(versions[1].clone())
+    }
+    out
+}
+
+pub fn parse_explicit_versions(text: str) -> Vec<str> fails { Error } {
+    let out = Vec.new<str>()
+    if text.trim().is_empty() {
+        return out
+    }
+    for part in text.split(",") {
+        let item = part.trim()
+        if item.is_empty() {
+            continue
+        }
+        let parsed = parse_version(item)?
+        out.push(version_text(parsed))
+    }
+    if out.len() == 0 {
+        fail fail_msg("explicit version list is empty")
+    }
+    out
+}
+
+pub fn encode_matrix(versions: Vec<str>) -> str {
+    std.json.encode(versions)
+}
+
+fn fetch_releases_json() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    let fixture = std.sys.Env.var("SETUP_BLOOD_RELEASES_JSON") ?? ""
+    if !fixture.is_empty() {
+        return std.sys.Fs.read_text(fixture) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to read releases fixture $fixture")
+            std.Malformed { .. } => fail fail_msg("releases fixture is not valid UTF-8")
+        }
+    }
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Accept: application/vnd.github+json")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "User-Agent: jnjolstad-setup-blood")
+    let token = std.sys.Env.var("GITHUB_TOKEN") ?? (std.sys.Env.var("GH_TOKEN") ?? "")
+    if !token.is_empty() {
+        std.sys.arg(mut cmd, "-H")
+        let header = "Authorization: Bearer $token"
+        std.sys.arg(mut cmd, header)
+    }
+    std.sys.arg(mut cmd, "https://api.github.com/repos/anomalyco/blood/releases?per_page=100")
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to query GitHub releases")
+        std.sys.Nonzero { output } => fail fail_msg("GitHub releases query failed: ${output.stderr.trim()}")
+    }
+    out.stdout
+}
+
+pub fn latest_release_version() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    let versions = versions_from_releases_json(fetch_releases_json()?)?
+    if versions.len() == 0 {
+        fail fail_msg("no numbered Blood releases found")
+    }
+    versions[0].clone()
+}
+
+pub fn matrix_versions(explicit: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Error } {
+    if !explicit.trim().is_empty() {
+        return parse_explicit_versions(explicit)?
+    }
+    latest_plus_previous(versions_from_releases_json(fetch_releases_json()?)?)
+}

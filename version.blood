@@ -1,0 +1,86 @@
+namespace setup_blood
+
+/// Parsed Blood compiler version `X.Y.Z` with no leading `v`.
+@derive(Copy, Eq)
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+}
+
+pub fn version_text(v: Version) -> str {
+    let out = ""
+    std.text.push_u64(mut out, v.major)
+    out.push(".")
+    std.text.push_u64(mut out, v.minor)
+    out.push(".")
+    std.text.push_u64(mut out, v.patch)
+    out
+}
+
+pub fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+fn parse_segment(text: str) -> u64 fails { Error } {
+    if text.is_empty() {
+        fail fail_msg("invalid version segment")
+    }
+    if text.len() > 1 && text.byte(0) == '0' {
+        fail fail_msg("version segments must not have leading zeros")
+    }
+    loop (i: u64 = 0) {
+        if i == text.len() {
+            break
+        }
+        if !is_digit(text.byte(i)) {
+            fail fail_msg("version segments must be decimal digits")
+        }
+        continue(i + 1)
+    }
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => fail fail_msg("version segment is not a valid integer")
+        std.Overflow => fail fail_msg("version segment overflowed")
+    }
+}
+
+/// Parse `X.Y.Z`. Rejects a leading `v`, empty parts, and leading zeros.
+pub fn parse_version(text: str) -> Version fails { Error } {
+    let trimmed = text.trim()
+    if trimmed.starts_with("v") || trimmed.starts_with("V") {
+        fail fail_msg("version must be X.Y.Z without a leading v")
+    }
+    let parts = trimmed.split(".")
+    if parts.len() != 3 {
+        fail fail_msg("version must have the form X.Y.Z")
+    }
+    Version {
+        major: parse_segment(parts[0])?,
+        minor: parse_segment(parts[1])?,
+        patch: parse_segment(parts[2])?
+    }
+}
+
+pub fn version_less(a: Version, b: Version) -> bool {
+    if a.major != b.major {
+        return a.major < b.major
+    }
+    if a.minor != b.minor {
+        return a.minor < b.minor
+    }
+    a.patch < b.patch
+}
+
+pub fn version_eq(a: Version, b: Version) -> bool {
+    a.major == b.major && a.minor == b.minor && a.patch == b.patch
+}
+
+/// Accept `pinned`, `latest`, or an explicit `X.Y.Z`.
+pub fn parse_version_request(text: str) -> str fails { Error } {
+    let trimmed = text.trim()
+    if trimmed == "pinned" || trimmed == "latest" {
+        return trimmed.clone()
+    }
+    let parsed = parse_version(trimmed)?
+    version_text(parsed)
+}

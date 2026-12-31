@@ -1,0 +1,24 @@
+name: Blood CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jnjolstad/setup-blood@v1
+        with:
+          version: pinned
+          cache: true
+          install-deps: true
+      - name: Check, test and build
+        run: |
+          blood --version
+          if [ -f package.lock ]; then blood pkg fetch; fi
+          blood check
+          blood test
+          blood lint

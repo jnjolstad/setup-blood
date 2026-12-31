@@ -1,0 +1,91 @@
+namespace setup_blood
+
+fn is_hex(b: u8) -> bool {
+    is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+fn hex_lower(text: str) -> str {
+    std.text.ascii_lower_str(text)
+}
+
+/// Find the SHA-256 digest for `asset` in a SHA256SUMS.txt body.
+pub fn digest_for_asset(sums: str, asset: str) -> str fails { Error } {
+    let found = ""
+    let hits: u64 = 0
+    for raw in sums.lines() {
+        let line = raw.trim()
+        if line.is_empty() {
+            continue
+        }
+        if line.len() < 66 {
+            fail fail_msg("malformed SHA256SUMS.txt line")
+        }
+        let digest = line[0..64].clone()
+        loop (i: u64 = 0) {
+            if i == 64 {
+                break
+            }
+            if !is_hex(digest.byte(i)) {
+                fail fail_msg("malformed SHA256SUMS.txt digest")
+            }
+            continue(i + 1)
+        }
+        let sep = line.byte(64)
+        if sep != ' ' {
+            fail fail_msg("malformed SHA256SUMS.txt separator")
+        }
+        let name_start = if line.byte(65) == ' ' { 66 } else { 65 }
+        if name_start >= line.len() {
+            fail fail_msg("malformed SHA256SUMS.txt name")
+        }
+        let mut_name = line[name_start..line.len()]
+        let name = if mut_name.starts_with("./") { mut_name[2..mut_name.len()].clone() } else { mut_name.clone() }
+        if name != asset {
+            continue
+        }
+        let lower = hex_lower(digest)
+        if hits == 0 {
+            found = lower
+            hits = 1
+        } else if found != lower {
+            fail fail_msg("conflicting SHA-256 entries for $asset")
+        }
+    }
+    if hits == 0 {
+        fail fail_msg("SHA256SUMS.txt has no entry for $asset")
+    }
+    found
+}
+
+pub fn sha256_file(path: str) -> str needs { std.sys.Process } fails { Error } {
+    let linux = std.sys.command("sha256sum")
+    std.sys.arg(mut linux, path)
+    let linux_out: Option<std.sys.Output> = try std.sys.Process.run(linux)
+    if linux_out is .Some(out) {
+        let text = out.stdout.trim()
+        if text.len() >= 64 {
+            return hex_lower(text[0..64].clone())
+        }
+        fail fail_msg("sha256sum produced unexpected output")
+    }
+    let mac = std.sys.command("shasum")
+    std.sys.arg(mut mac, "-a")
+    std.sys.arg(mut mac, "256")
+    std.sys.arg(mut mac, path)
+    let out = std.sys.Process.run(mac) catch {
+        std.sys.IoError { .. } => fail fail_msg("neither sha256sum nor shasum is available")
+        std.sys.Nonzero { .. } => fail fail_msg("shasum failed for $path")
+    }
+    let text = out.stdout.trim()
+    if text.len() < 64 {
+        fail fail_msg("shasum produced unexpected output")
+    }
+    hex_lower(text[0..64].clone())
+}
+
+pub fn verify_file_digest(path: str, expected: str) needs { std.sys.Process } fails { Error } {
+    let actual = sha256_file(path)?
+    if actual != hex_lower(expected) {
+        fail fail_msg("SHA-256 mismatch for $path")
+    }
+}

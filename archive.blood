@@ -1,0 +1,65 @@
+namespace setup_blood
+
+fn normalize_member(name: str) -> str {
+    name.replace("\\", "/")
+}
+
+pub fn member_is_unsafe(name: str) -> bool {
+    let member = normalize_member(name)
+    if member.is_empty() {
+        return false
+    }
+    if member.starts_with("/") {
+        return true
+    }
+    if member.len() >= 2 && member.byte(1) == ':' {
+        let c = member.byte(0)
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+            return true
+        }
+    }
+    let wrapped = "/$member/"
+    wrapped.contains("/../")
+}
+
+fn listing_type_ok(line: str) -> bool {
+    if line.is_empty() {
+        return true
+    }
+    let c = line.byte(0)
+    c == '-' || c == 'd'
+}
+
+/// Reject absolute paths, drive letters, `..` segments, and non-regular entries.
+pub fn assert_archive_safe(archive: str) needs { std.sys.Process } fails { Error } {
+    let names = run_capture("tar", ["-tzf", archive.clone()])?
+    for raw in names.lines() {
+        let member = raw.trim()
+        if member_is_unsafe(member) {
+            fail fail_msg("archive contains unsafe path: $member")
+        }
+    }
+    let verbose = run_capture("tar", ["-tvzf", archive.clone()])?
+    for raw in verbose.lines() {
+        let line = raw.trim()
+        if !listing_type_ok(line) {
+            fail fail_msg("archive contains unsafe non-regular entry: $line")
+        }
+    }
+}
+
+pub fn extract_archive(archive: str, dest: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    std.sys.Fs.make_dir_all(dest) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to create $dest")
+    }
+    run_ok("tar", ["-xzf", archive.clone(), "-C", dest.clone()])?
+    let blood = std.path.join(dest, "blood")
+    run_ok("chmod", ["+x", blood])?
+    let dev = std.path.join(dest, "blood-dev")
+    let has_dev = std.sys.Fs.exists(dev) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to inspect $dev")
+    }
+    if has_dev {
+        run_ok("chmod", ["+x", dev])?
+    }
+}

@@ -1,0 +1,91 @@
+name: setup-blood
+description: Install a pinned, checksum-verified Blood compiler for GitHub Actions.
+author: Njølstad Digital
+
+inputs:
+  version:
+    description: Compiler version to install. Use an explicit X.Y.Z, "pinned" to read workspace.blood or package.blood, or "latest".
+    required: false
+    default: pinned
+  cache:
+    description: Reuse a previously installed toolchain when it is already complete.
+    required: false
+    default: "true"
+  install-deps:
+    description: Install Clang and LLD, the native tools Blood needs to compile.
+    required: false
+    default: "false"
+
+outputs:
+  version:
+    description: Installed Blood compiler version (X.Y.Z).
+    value: ${{ steps.install.outputs.version }}
+  compiler-directory:
+    description: Directory that contains the installed compiler.
+    value: ${{ steps.install.outputs.compiler-directory }}
+  compiler-path:
+    description: Absolute path to the installed blood executable.
+    value: ${{ steps.install.outputs.compiler-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install compiler dependencies
+      if: inputs.install-deps == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        os="$(uname -s)"
+        if [ "$os" = "Linux" ]; then
+          if command -v apt-get >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld
+          else
+            echo "install-deps currently supports apt-based Linux runners" >&2
+            exit 1
+          fi
+        elif [ "$os" = "Darwin" ]; then
+          if ! command -v clang >/dev/null 2>&1; then
+            echo "clang is required on macOS; install the Xcode Command Line Tools" >&2
+            exit 1
+          fi
+        else
+          echo "unsupported operating system: $os" >&2
+          exit 1
+        fi
+
+    - name: Cache Blood toolchains
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.blood/toolchains
+        key: setup-blood-toolchains-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Bootstrap Blood 0.0.29
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/scripts/bootstrap.sh"
+
+    - name: Build setup-blood CLI
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.blood/toolchains/v0.0.29:$PATH"
+        blood build setup_blood.main -o "$RUNNER_TEMP/setup-blood"
+
+    - name: Install requested Blood compiler
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CACHE: ${{ inputs.cache }}
+      run: |
+        set -euo pipefail
+        cache_flag=true
+        case "$INPUT_CACHE" in
+          false|False|FALSE|0|no|No) cache_flag=false ;;
+        esac
+        "$RUNNER_TEMP/setup-blood" install --version "$INPUT_VERSION" --cache "$cache_flag" --dir "${GITHUB_WORKSPACE:-.}"
+        version="$(awk -F= '/^version=/{print $2}' "$GITHUB_OUTPUT" | tail -n 1)"
+        compiler="$(awk -F= '/^compiler-path=/{print $2}' "$GITHUB_OUTPUT" | tail -n 1)"
+        "$compiler" --version | grep -F "$version"

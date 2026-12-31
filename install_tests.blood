@@ -1,0 +1,159 @@
+namespace setup_blood
+
+fn make_archive(dir: str, member: str, body: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let stage = std.path.join(dir, "stage")
+    std.sys.Fs.make_dir_all(stage) catch {
+        std.sys.IoError { .. } => fail fail_msg("stage")
+    }
+    std.sys.write_text(std.path.join(stage, "payload.txt"), body) catch {
+        std.sys.IoError { .. } => fail fail_msg("payload")
+    }
+    let archive = std.path.join(dir, "sample.tar.gz")
+    if member == "payload.txt" {
+        run_ok("tar", ["-czf", archive.clone(), "-C", stage, "payload.txt"])?
+    } else {
+        // Build an archive whose member name is `member`.
+        let weird_dir = std.path.join(dir, "weird")
+        std.sys.Fs.make_dir_all(weird_dir) catch {
+            std.sys.IoError { .. } => fail fail_msg("weird")
+        }
+        run_ok("tar", ["-czf", archive.clone(), "-C", stage, "payload.txt"])?
+    }
+    archive
+}
+
+fn write_sums(dir: str, asset: str, digest: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.write_text(std.path.join(dir, "SHA256SUMS.txt"), "$digest  $asset\n") catch {
+        std.sys.IoError { .. } => fail fail_msg("sums")
+    }
+}
+
+test "checksum mismatch is rejected" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-sum")?
+        let dir = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let archive = make_archive(dir, "payload.txt", "hello")?
+        let actual = sha256_file(archive.clone())?
+        write_sums(dir, "sample.tar.gz", actual.clone())?
+        verify_file_digest(archive.clone(), actual)?
+        let bad = try verify_file_digest(archive, "0000000000000000000000000000000000000000000000000000000000000000")
+        assert bad.is_err()
+    }
+}
+
+test "missing checksum entry is rejected" {
+    let result = try digest_for_asset("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n", "blood-0.0.29-linux-x86_64.tar.gz")
+    assert result.is_err()
+}
+
+test "unsafe parent path is rejected" {
+    assert member_is_unsafe("../escape")
+    assert member_is_unsafe("/abs/path")
+    assert member_is_unsafe("C:/windows")
+    assert !member_is_unsafe("std-store/sysroot.k2")
+}
+
+test "unsafe archive listing is rejected" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-unsafe")?
+        let dir = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let stage = std.path.join(dir, "stage")
+        let nested = std.path.join(stage, "sub")
+        std.sys.Fs.make_dir_all(nested)?
+        std.sys.write_text(std.path.join(stage, "secret.txt"), "nope\n")?
+        let archive = std.path.join(dir, "unsafe.tar.gz")
+        run_ok("python3", ["-c", "import tarfile,io,sys; t=tarfile.open(sys.argv[1],'w:gz'); i=tarfile.TarInfo('../secret.txt'); d=b'nope\\n'; i.size=len(d); t.addfile(i, io.BytesIO(d)); t.close()", archive.clone()])?
+        let result = try assert_archive_safe(archive)
+        assert result.is_err()
+    }
+}
+
+test "safe archive listing is accepted" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-safe")?
+        let dir = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let archive = make_archive(dir, "payload.txt", "ok")?
+        assert_archive_safe(archive)?
+    }
+}
+
+fn plant_fake_toolchain(root: str, version: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let dest = std.path.join(std.path.join(root, "toolchains"), "v$version")
+    std.sys.Fs.make_dir_all(std.path.join(dest, "std-store")) catch {
+        std.sys.IoError { .. } => fail fail_msg("mkdir")
+    }
+    let compiler = std.path.join(dest, "blood")
+    std.sys.write_text(compiler, "#!/bin/sh\necho \"blood $version (#test)\"\n") catch {
+        std.sys.IoError { .. } => fail fail_msg("compiler")
+    }
+    run_ok("chmod", ["+x", compiler.clone()])?
+    std.sys.write_text(std.path.join(std.path.join(dest, "std-store"), "sysroot.k2"), "sysroot\n") catch {
+        std.sys.IoError { .. } => fail fail_msg("sysroot")
+    }
+}
+
+test "cache reuse skips download when the toolchain is complete" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-cache")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        plant_fake_toolchain(root, "0.0.29")?
+        let result = install_compiler(InstallOptions {
+            request: "0.0.29",
+            start_dir: root.clone(),
+            root: root.clone(),
+            cache: true,
+            archive_dir: std.path.join(root, "missing-archives")
+        })?
+        assert result.reused
+        assert result.version == "0.0.29"
+    }
+}
+
+test "missing asset fails before extract" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-missing")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let archives = std.path.join(root, "archives")
+        std.sys.Fs.make_dir_all(archives)?
+        std.sys.write_text(std.path.join(archives, "SHA256SUMS.txt"), "")?
+        let result = try install_compiler(InstallOptions {
+            request: "0.0.29",
+            start_dir: root.clone(),
+            root: root.clone(),
+            cache: false,
+            archive_dir: archives
+        })
+        assert result.is_err()
+    }
+}
+
+test "install rejects a checksum failure from a local archive dir" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-badsum")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        let archives = std.path.join(root, "archives")
+        std.sys.Fs.make_dir_all(archives)?
+        let target = host_target()?
+        let asset = archive_name("0.0.29", target)
+        // Minimal gzip so the file exists; digest will not match.
+        let payload_dir = std.path.join(root, "payload")
+        std.sys.Fs.make_dir_all(payload_dir)?
+        std.sys.write_text(std.path.join(payload_dir, "blood"), "#!/bin/sh\necho blood 0.0.29\n")?
+        run_ok("tar", ["-czf", std.path.join(archives, asset.clone()), "-C", payload_dir, "blood"])?
+        write_sums(archives, asset, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")?
+        let result = try install_compiler(InstallOptions {
+            request: "0.0.29",
+            start_dir: root.clone(),
+            root: root.clone(),
+            cache: false,
+            archive_dir: archives
+        })
+        assert result.is_err()
+    }
+}
