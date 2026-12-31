@@ -1,0 +1,54 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood with the local action
+        uses: ./
+        with:
+          version: pinned
+          cache: true
+          install-deps: true
+      - name: Check, test and build
+        run: |
+          blood --version | grep -F "0.0.29"
+          if [ -f package.lock ]; then blood pkg fetch; fi
+          blood check
+          blood test
+          blood lint
+          bash scripts/build.sh
+      - name: Build the sample package
+        working-directory: examples/sample
+        run: |
+          blood check
+          blood test
+          blood build sample.main -o ./sample
+          ./sample | grep -F "setup-blood sample"
+
+  explicit-version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install an explicit compiler version
+        id: setup
+        uses: ./
+        with:
+          version: "0.0.29"
+          cache: true
+          install-deps: true
+      - name: Confirm action outputs
+        run: |
+          test "${{ steps.setup.outputs.version }}" = "0.0.29"
+          test -x "${{ steps.setup.outputs.compiler-path }}"
+          blood --version | grep -F "0.0.29"

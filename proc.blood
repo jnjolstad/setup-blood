@@ -1,0 +1,36 @@
+namespace setup_blood
+
+pub fn run_capture(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to run $program")
+        std.sys.Nonzero { output } => {
+            let detail = output.stderr.trim()
+            if detail.is_empty() {
+                fail fail_msg("$program exited with a non-zero status")
+            }
+            fail fail_msg("$program failed: $detail")
+        }
+    }
+    out.stdout
+}
+
+pub fn run_ok(program: str, args: Vec<str>) needs { std.sys.Process } fails { Error } {
+    let _ = run_capture(program, args)?
+}
+
+pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback
+}
+
+pub fn env_flag_true(name: str, default_true: bool) -> bool needs { std.sys.Env } {
+    let raw = std.sys.Env.var(name) ?? ""
+    if raw.is_empty() {
+        return default_true
+    }
+    let lower = std.text.ascii_lower_str(raw)
+    lower == "1" || lower == "true" || lower == "yes"
+}

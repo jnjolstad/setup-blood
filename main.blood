@@ -1,0 +1,182 @@
+namespace setup_blood
+
+fn usage() -> str {
+    """
+setup-blood — install a checksum-verified Blood compiler
+
+Usage:
+  setup-blood install [--version pinned|latest|X.Y.Z] [--dir DIR] [--root DIR] [--cache true|false]
+  setup-blood detect [--dir DIR]
+  setup-blood matrix [--versions X.Y.Z,X.Y.Z]
+
+Independent project by Njølstad Digital. Not affiliated with or endorsed by Anomaly.
+"""
+}
+
+fn arg_value(args: Vec<str>, index: u64) -> str fails { Error } {
+    if index >= args.len() {
+        fail fail_msg("missing value for ${args[index - 1]}")
+    }
+    args[index].clone()
+}
+
+fn write_out(text: str) needs { std.sys.Stdio } fails { Error } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to write stdout")
+    }
+}
+
+fn cmd_install(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let request = "pinned"
+    let start = std.sys.Env.var("GITHUB_WORKSPACE") ?? "."
+    let root = ""
+    let cache = true
+    let i: u64 = 1
+    loop (idx: u64 = i) {
+        if idx >= args.len() {
+            break
+        }
+        let flag = args[idx]
+        if flag == "--version" {
+            request = arg_value(args, idx + 1) catch {
+                Error { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    return 1
+                }
+            }
+            continue(idx + 2)
+        }
+        if flag == "--dir" {
+            start = arg_value(args, idx + 1) catch {
+                Error { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    return 1
+                }
+            }
+            continue(idx + 2)
+        }
+        if flag == "--root" {
+            root = arg_value(args, idx + 1) catch {
+                Error { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    return 1
+                }
+            }
+            continue(idx + 2)
+        }
+        if flag == "--cache" {
+            let value = arg_value(args, idx + 1) catch {
+                Error { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    return 1
+                }
+            }
+            let lower = std.text.ascii_lower_str(value)
+            cache = lower == "true" || lower == "1" || lower == "yes"
+            continue(idx + 2)
+        }
+        std.sys.Stdio.eprintln("unknown install flag: $flag")
+        return 1
+    }
+    let result = install_compiler(InstallOptions {
+        request,
+        start_dir: start,
+        root,
+        cache,
+        archive_dir: ""
+    }) catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    write_action_outputs(result) catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    let reused = if result.reused { "yes" } else { "no" }
+    let summary = "installed blood ${result.version} at ${result.directory} (cache reuse: $reused)\n"
+    write_out(summary) catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    0
+}
+
+fn cmd_detect(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let start = std.sys.Env.var("GITHUB_WORKSPACE") ?? "."
+    if args.len() >= 3 && args[1] == "--dir" {
+        start = args[2].clone()
+    } else if args.len() > 1 && args[1] != "--dir" {
+        std.sys.Stdio.eprintln("usage: setup-blood detect [--dir DIR]")
+        return 1
+    }
+    let pin = detect_pin(start) catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    write_out("$pin\n") catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    0
+}
+
+fn cmd_matrix(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let explicit = ""
+    if args.len() >= 3 && args[1] == "--versions" {
+        explicit = args[2].clone()
+    } else if args.len() > 1 {
+        std.sys.Stdio.eprintln("usage: setup-blood matrix [--versions X.Y.Z,X.Y.Z]")
+        return 1
+    }
+    let versions = matrix_versions(explicit) catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    write_out("${encode_matrix(versions)}\n") catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            std.sys.Stdio.eprintln(usage())
+            return 1
+        }
+        match args[0] {
+            "install" => cmd_install(args)
+            "detect" => cmd_detect(args)
+            "matrix" => cmd_matrix(args)
+            "-h" | "--help" | "help" => {
+                write_out(usage()) catch {
+                    Error { message } => {
+                        std.sys.Stdio.eprintln(message)
+                        return 1
+                    }
+                }
+                0
+            }
+            _ => {
+                std.sys.Stdio.eprintln(usage())
+                1
+            }
+        }
+    }
+}

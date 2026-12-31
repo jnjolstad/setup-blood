@@ -1,0 +1,26 @@
+namespace setup_blood
+
+pub fn host_target() -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("uname")
+    std.sys.arg(mut cmd, "-sm")
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to run uname")
+        std.sys.Nonzero { .. } => fail fail_msg("uname exited with a non-zero status")
+    }
+    let platform = out.stdout.trim()
+    match platform {
+        "Linux x86_64" => "linux-x86_64"
+        "Linux aarch64" => "linux-arm64"
+        "Linux arm64" => "linux-arm64"
+        "Darwin arm64" => "macos-arm64"
+        _ => fail fail_msg("unsupported host '$platform'; supported: Linux x86-64, Linux arm64, macOS arm64")
+    }
+}
+
+pub fn archive_name(version: str, target: str) -> str {
+    "blood-$version-$target.tar.gz"
+}
+
+pub fn release_base(version: str) -> str {
+    "https://github.com/anomalyco/blood/releases/download/v$version"
+}

@@ -1,0 +1,219 @@
+namespace setup_blood
+
+pub struct InstallResult {
+    pub version: str
+    pub directory: str
+    pub compiler: str
+    pub reused: bool
+}
+
+pub struct InstallOptions {
+    pub request: str
+    pub start_dir: str
+    pub root: str
+    pub cache: bool
+    pub archive_dir: str
+}
+
+fn default_root() -> str needs { std.sys.Env } fails { Error } {
+    let custom = std.sys.Env.var("SETUP_BLOOD_ROOT") ?? ""
+    if !custom.is_empty() {
+        return custom
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() {
+        fail fail_msg("HOME is unset; set SETUP_BLOOD_ROOT")
+    }
+    std.path.join(home, ".blood")
+}
+
+fn toolchain_dir(root: str, version: str) -> str {
+    std.path.join(std.path.join(root, "toolchains"), "v$version")
+}
+
+fn compiler_path(dir: str) -> str {
+    std.path.join(dir, "blood")
+}
+
+fn install_complete(dir: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let blood = compiler_path(dir)
+    let sysroot = std.path.join(std.path.join(dir, "std-store"), "sysroot.k2")
+    let has_blood = std.sys.Fs.exists(blood) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to inspect $blood")
+    }
+    let has_sysroot = std.sys.Fs.exists(sysroot) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to inspect $sysroot")
+    }
+    if !has_blood || !has_sysroot {
+        return false
+    }
+    let st = std.sys.Fs.stat(sysroot) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to stat $sysroot")
+    }
+    st.kind == .File && st.len > 0
+}
+
+fn reported_version(compiler: str) -> str needs { std.sys.Process } fails { Error } {
+    let out = run_capture(compiler, ["--version"])?
+    let line = out.trim()
+    if !line.starts_with("blood ") {
+        fail fail_msg("installed compiler produced unexpected --version output")
+    }
+    let rest = line[6..line.len()].clone()
+    let token = rest.split(" ")[0].clone()
+    let parsed = parse_version(token)?
+    version_text(parsed)
+}
+
+fn download_to(url: str, dest: str) needs { std.sys.Process } fails { Error } {
+    run_ok("curl", ["-fL", "--proto", "=https", "--retry", "3", "-o", dest.clone(), url.clone()]) catch {
+        Error { message } => fail fail_msg("failed to download $url: $message")
+    }
+}
+
+fn copy_local(src: str, dest: str) needs { std.sys.Fs } fails { Error } {
+    let _ = std.sys.Fs.copy_file(src, dest) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to copy $src to $dest")
+    }
+}
+
+pub fn install_compiler(opts: InstallOptions) -> InstallResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Error } {
+    let version = resolve_request(opts.request, opts.start_dir)?
+    let root = if opts.root.is_empty() { default_root()? } else { opts.root.clone() }
+    let dest = toolchain_dir(root, version)
+    let compiler = compiler_path(dest)
+    if opts.cache && install_complete(dest)? {
+        let reported = reported_version(compiler)?
+        if reported != version {
+            fail fail_msg("cached compiler reported $reported, expected $version")
+        }
+        return InstallResult { version, directory: dest, compiler, reused: true }
+    }
+
+    let target = host_target()?
+    let asset = archive_name(version, target)
+    let work = std.path.join(root, "tmp-setup-blood-$version")
+    if std.sys.Fs.exists(work) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to inspect $work")
+    } {
+        std.sys.Fs.remove_tree(work) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to clear $work")
+        }
+    }
+    std.sys.Fs.make_dir_all(work) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to create $work")
+    }
+
+    let archive_path = std.path.join(work, asset)
+    let sums_path = std.path.join(work, "SHA256SUMS.txt")
+    let archive_dir = if !opts.archive_dir.is_empty() {
+        opts.archive_dir.clone()
+    } else {
+        std.sys.Env.var("SETUP_BLOOD_ARCHIVE_DIR") ?? ""
+    }
+    if !archive_dir.is_empty() {
+        let local_archive = std.path.join(archive_dir, asset)
+        let local_sums = std.path.join(archive_dir, "SHA256SUMS.txt")
+        let has_archive = std.sys.Fs.exists(local_archive) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to inspect $local_archive")
+        }
+        if !has_archive {
+            fail fail_msg("missing asset $asset")
+        }
+        copy_local(local_archive, archive_path)?
+        copy_local(local_sums, sums_path)?
+    } else {
+        let base = release_base(version)
+        download_to("$base/SHA256SUMS.txt", sums_path)?
+        download_to("$base/$asset", archive_path) catch {
+            Error { message } => fail fail_msg("missing asset $asset: $message")
+        }
+    }
+
+    let sums = std.sys.Fs.read_text(sums_path) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to read SHA256SUMS.txt")
+        std.Malformed { .. } => fail fail_msg("SHA256SUMS.txt is not valid UTF-8")
+    }
+    let expected = digest_for_asset(sums, asset)?
+    verify_file_digest(archive_path, expected)?
+    assert_archive_safe(archive_path)?
+
+    if std.sys.Fs.exists(dest) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to inspect $dest")
+    } {
+        std.sys.Fs.remove_tree(dest) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to replace $dest")
+        }
+    }
+    extract_archive(archive_path, dest)?
+    if !install_complete(dest)? {
+        fail fail_msg("extracted archive is not a complete Blood toolchain")
+    }
+    let reported = reported_version(compiler)?
+    if reported != version {
+        fail fail_msg("installed compiler reported $reported, expected $version")
+    }
+    std.sys.Fs.remove_tree(work) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to remove temporary directory $work")
+    }
+    InstallResult { version, directory: dest, compiler, reused: false }
+}
+
+pub fn write_action_outputs(result: InstallResult) needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let output_path = std.sys.Env.var("GITHUB_OUTPUT") ?? ""
+    if !output_path.is_empty() {
+        let body = "version=${result.version}\ncompiler-directory=${result.directory}\ncompiler-path=${result.compiler}\n"
+        let existing = if (std.sys.Fs.exists(output_path) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to inspect GITHUB_OUTPUT")
+        }) {
+            std.sys.Fs.read_text(output_path) catch {
+                std.sys.IoError { .. } => fail fail_msg("failed to read GITHUB_OUTPUT")
+                std.Malformed { .. } => fail fail_msg("GITHUB_OUTPUT is not valid UTF-8")
+            }
+        } else {
+            ""
+        }
+        let next = existing
+        next.push(body)
+        std.sys.write_text(output_path, next) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to write GITHUB_OUTPUT")
+        }
+    }
+    let path_file = std.sys.Env.var("GITHUB_PATH") ?? ""
+    if !path_file.is_empty() {
+        let existing = if (std.sys.Fs.exists(path_file) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to inspect GITHUB_PATH")
+        }) {
+            std.sys.Fs.read_text(path_file) catch {
+                std.sys.IoError { .. } => fail fail_msg("failed to read GITHUB_PATH")
+                std.Malformed { .. } => fail fail_msg("GITHUB_PATH is not valid UTF-8")
+            }
+        } else {
+            ""
+        }
+        let next = existing
+        next.push(result.directory)
+        next.push("\n")
+        std.sys.write_text(path_file, next) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to write GITHUB_PATH")
+        }
+    }
+    let env_file = std.sys.Env.var("GITHUB_ENV") ?? ""
+    if !env_file.is_empty() {
+        let existing = if (std.sys.Fs.exists(env_file) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to inspect GITHUB_ENV")
+        }) {
+            std.sys.Fs.read_text(env_file) catch {
+                std.sys.IoError { .. } => fail fail_msg("failed to read GITHUB_ENV")
+                std.Malformed { .. } => fail fail_msg("GITHUB_ENV is not valid UTF-8")
+            }
+        } else {
+            ""
+        }
+        let next = existing
+        next.push("BLOOD_TOOLCHAIN=${result.version}\n")
+        std.sys.write_text(env_file, next) catch {
+            std.sys.IoError { .. } => fail fail_msg("failed to write GITHUB_ENV")
+        }
+    }
+}

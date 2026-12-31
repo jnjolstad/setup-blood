@@ -1,0 +1,27 @@
+namespace setup_blood
+
+test "parse explicit versions" {
+    let v = parse_version("0.0.29")?
+    assert version_text(v) == "0.0.29"
+    assert parse_version_request("pinned")? == "pinned"
+    assert parse_version_request("latest")? == "latest"
+    assert parse_version_request("0.0.28")? == "0.0.28"
+}
+
+test "reject invalid versions" {
+    let bad_v = try parse_version("v0.0.29")
+    assert bad_v.is_err()
+    let bad_lead = try parse_version("0.00.29")
+    assert bad_lead.is_err()
+    let bad_parts = try parse_version("0.0")
+    assert bad_parts.is_err()
+    let bad_req = try parse_version_request("nightly")
+    assert bad_req.is_err()
+}
+
+test "order versions" {
+    let a = parse_version("0.0.28")?
+    let b = parse_version("0.0.29")?
+    assert version_less(a, b)
+    assert version_eq(a, a)
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "setup_blood"
+    version: "0.1.0"
+    entry: "setup_blood.main"
+    toolchain: "0.0.29"
+}

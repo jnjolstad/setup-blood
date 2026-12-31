@@ -1,0 +1,74 @@
+namespace setup_blood
+
+fn write_fixture(dir: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, name), body)?
+}
+
+test "detect pin from package.blood" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-detect")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        write_fixture(root, "package.blood", "Package {\n    name: \"demo\"\n    toolchain: \"0.0.29\"\n}\n")?
+        assert detect_pin(root)? == "0.0.29"
+    }
+}
+
+test "workspace pin wins over nested package" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-ws")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        write_fixture(root, "workspace.blood", "Workspace {\n    members: [\"app\"]\n    toolchain: \"0.0.28\"\n}\n")?
+        let nested = std.path.join(root, "app")
+        write_fixture(nested, "package.blood", "Package {\n    name: \"app\"\n    toolchain: \"0.0.27\"\n}\n")?
+        assert detect_pin(nested)? == "0.0.28"
+    }
+}
+
+test "detect walks upward to a parent pin" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-walk")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        write_fixture(root, "package.blood", "Package {\n    name: \"root\"\n    toolchain: \"0.0.29\"\n}\n")?
+        let nested = std.path.join(root, "src")
+        std.sys.Fs.make_dir_all(nested)?
+        assert detect_pin(nested)? == "0.0.29"
+    }
+}
+
+test "missing pin is an error" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-nopin")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        write_fixture(root, "package.blood", "Package {\n    name: \"demo\"\n}\n")?
+        let result = try detect_pin(root)
+        assert result.is_err()
+    }
+}
+
+test "duplicate pin is an error" {
+    let text = "Package {\n    toolchain: \"0.0.28\"\n    toolchain: \"0.0.29\"\n}\n"
+    let result = try parse_toolchain_pin(text)
+    assert result.is_err()
+}
+
+test "commented pin is ignored" {
+    let text = "Package {\n    // toolchain: \"0.0.1\"\n    toolchain: \"0.0.29\"\n}\n"
+    let pin = parse_toolchain_pin(text)?
+    assert pin == .Some("0.0.29")
+}
+
+test "resolve pinned uses the project pin" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("setup-blood-resolve")?
+        let root = tmp.path()
+        defer std.test.TempDir.close_quiet(move tmp)
+        write_fixture(root, "package.blood", "Package {\n    name: \"demo\"\n    toolchain: \"0.0.29\"\n}\n")?
+        assert resolve_request("pinned", root)? == "0.0.29"
+        assert resolve_request("0.0.27", root)? == "0.0.27"
+    }
+}

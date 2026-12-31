@@ -1,0 +1,10 @@
+namespace setup_blood
+
+/// Recoverable failure from detection, install, or matrix generation.
+pub struct Error {
+    pub message: str
+}
+
+pub fn fail_msg(move message: str) -> Error {
+    Error { message }
+}

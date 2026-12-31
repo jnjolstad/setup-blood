@@ -1,0 +1,13 @@
+namespace sample
+
+pub fn message() -> str {
+    "setup-blood sample\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(message())?
+}
+
+test "prints the sample banner" {
+    assert message() == "setup-blood sample\n"
+}
